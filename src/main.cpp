@@ -507,7 +507,6 @@ int run(const options & o) {
 	} else {
 		log("Partial member extraction: skipped installer extras and whole-game MD5 verification.");
 	}
-	const int verified = -1; // MD5 verification is intentionally disabled for all extraction modes.
 
 	if(!failed.empty()) {
 		std::string list;
