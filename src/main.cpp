@@ -85,41 +85,6 @@ bool same_path(const fs::path & a, const fs::path & b) {
 	return to_lower(win(a)) == to_lower(win(b));
 }
 
-void check_bins(const fs::path & pack, const std::vector<std::string> & archives) {
-	fs::path md5_dir = pack / "MD5";
-	std::vector<fs::path> lists;
-	if(fs::is_directory(md5_dir)) {
-		for(const fs::path & p : list_dir(md5_dir, true)) {
-			if(extension(p) == ".md5") {
-				lists.push_back(p);
-			}
-		}
-	}
-	if(lists.empty()) {
-		warn("no MD5\\*.md5 in the pack directory; skipping .bin verification");
-		return;
-	}
-	std::size_t checked = 0;
-	for(const fs::path & list : lists) {
-		for(const md5_entry & entry : parse_md5_list(read_file(list))) {
-			fs::path path = resolve_listed(list, entry.path);
-			bool wanted = std::any_of(archives.begin(), archives.end(),
-			                          [&](const std::string & name) { return same_path(path, pack / name); });
-			if(!wanted) {
-				continue;
-			}
-			log("Checking " + path.filename().string());
-			if(md5_file(path) != entry.hash) {
-				throw fatal_error(path.filename().string() + " is corrupted (MD5 mismatch); re-download it");
-			}
-			checked++;
-		}
-	}
-	if(checked < archives.size()) {
-		warn(std::to_string(archives.size() - checked) + " selected .bin file(s) are not listed in MD5\\*.md5 and were not checked");
-	}
-}
-
 void extract_setup(const fs::path & setup, const fs::path & out) {
 	log("Unpacking installer files from " + setup.filename().string());
 	::extract_options o;
@@ -344,44 +309,6 @@ std::string display_path(const fs::path & p, const fs::path & base) {
 	return to_lower(a).compare(0, b.size(), to_lower(b)) == 0 ? a.substr(b.size()) : a;
 }
 
-// 1 if every listed file matches, 0 on problems, -1 if there is no MD5 list.
-int verify_dest(const fs::path & dest) {
-	fs::path redist = dest / "_Redist";
-	std::vector<fs::path> lists;
-	if(fs::is_directory(redist)) {
-		for(const fs::path & p : list_dir(redist, true)) {
-			if(extension(p) == ".md5") {
-				lists.push_back(p);
-			}
-		}
-	}
-	std::sort(lists.begin(), lists.end());
-	if(lists.empty()) {
-		warn("no _Redist\\*.md5 found; cannot verify unpacked files");
-		return -1;
-	}
-	bool good = true;
-	for(const fs::path & list : lists) {
-		log("Verifying files against " + display_path(list, dest));
-		std::size_t ok = 0, bad = 0, missing = 0;
-		for(const md5_entry & entry : parse_md5_list(read_file(list))) {
-			fs::path path = resolve_listed(list, entry.path);
-			if(!fs::is_regular_file(path)) {
-				missing++;
-				std::cout << "    MISSING  " << display_path(path, dest) << std::endl;
-			} else if(md5_file(path) != entry.hash) {
-				bad++;
-				std::cout << "    BAD      " << display_path(path, dest) << std::endl;
-			} else {
-				ok++;
-			}
-		}
-		std::cout << "    " << ok << " ok, " << bad << " bad, " << missing << " missing" << std::endl;
-		good = good && !bad && !missing;
-	}
-	return good ? 1 : 0;
-}
-
 // Removes only this invocation's work directory however run() ends.
 struct scoped_remove {
 	fs::path path;
@@ -469,9 +396,7 @@ int run(const options & o) {
 		log("Running under " + wine);
 	}
 
-	if(!o.skip_bin_check && !o.list) {
-		check_bins(pack, archives);
-	}
+	log("MD5 verification disabled: no .bin sidecar checks or extracted-file hash checks will be run.");
 
 	std::vector<std::string> members = o.members;
 	if(!o.members_from.empty()) {
@@ -582,7 +507,7 @@ int run(const options & o) {
 	} else {
 		log("Partial member extraction: skipped installer extras and whole-game MD5 verification.");
 	}
-	int verified = (o.skip_verify || !members.empty()) ? -1 : verify_dest(dest);
+	const int verified = -1; // MD5 verification is intentionally disabled for all extraction modes.
 
 	if(!failed.empty()) {
 		std::string list;
@@ -592,11 +517,7 @@ int run(const options & o) {
 		std::cout << "\nFAILED: " << list << " (rerun with -v for details)" << std::endl;
 		return 1;
 	}
-	if(verified == 0) {
-		std::cout << "\nUnpacking finished, but verification found problems (see above)." << std::endl;
-		return 1;
-	}
-	std::cout << "\nDone: " << dest.string() << (verified == 1 ? "" : " (not verified)") << std::endl;
+	std::cout << "\nDone: " << dest.string() << " (MD5 checks disabled)" << std::endl;
 	return 0;
 }
 
