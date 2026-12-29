@@ -61,11 +61,16 @@ std::string make_pe(unsigned characteristics) {
 
 void test_parse_args() {
 	fg::options o = fg::parse_args({ "C:\\Pack", "-d", "D:\\Game", "--only", "fg-0*.bin", "--exclude=*optional*",
-	                                 "--timeout", "0.5", "-v", "--skip-verify" });
+	                                 "--timeout", "0.5", "--member", "levels_1.rpf", "--member", "dlc_*.rpf",
+	                                 "--members-from", "members.txt", "--cache-dir", "/zram/fg-cache",
+	                                 "-v", "--skip-verify" });
 	CHECK_EQ(o.pack, std::string("C:\\Pack"));
 	CHECK_EQ(o.dest, std::string("D:\\Game"));
 	CHECK_EQ(o.only, strings({ "fg-0*.bin" }));
 	CHECK_EQ(o.exclude, strings({ "*optional*" }));
+	CHECK_EQ(o.members, strings({ "levels_1.rpf", "dlc_*.rpf" }));
+	CHECK_EQ(o.members_from, std::string("members.txt"));
+	CHECK_EQ(o.cache_dir, std::string("/zram/fg-cache"));
 	CHECK_EQ(o.timeout_hours, 0.5);
 	CHECK(o.verbose && o.skip_verify && !o.skip_bin_check && !o.list);
 
@@ -82,6 +87,9 @@ void test_parse_args() {
 	CHECK(throws<fg::usage_error>([] { fg::parse_args({ "A", "--list", "--timeout", "0" }); }));
 	CHECK(throws<fg::usage_error>([] { fg::parse_args({ "A", "--list", "--timeout", "1h" }); }));
 	CHECK(throws<fg::usage_error>([] { fg::parse_args({ "A", "--list", "--bogus" }); }));
+	CHECK(throws<fg::usage_error>([] { fg::parse_args({ "A", "--list", "--member" }); }));
+	CHECK(throws<fg::usage_error>([] { fg::parse_args({ "A", "--list", "--members-from" }); }));
+	CHECK(throws<fg::usage_error>([] { fg::parse_args({ "A", "--list", "--cache-dir" }); }));
 }
 
 void test_natural_sort_and_selection() {
@@ -124,6 +132,12 @@ void test_md5_list() {
 		CHECK_EQ(e[1].path, std::string("../Engine/Binaries/a b.dll"));
 		CHECK_EQ(e[2].path, std::string("no-star.txt"));
 	}
+}
+
+void test_member_list() {
+	CHECK_EQ(fg::parse_member_list("levels_1.rpf\r\n\n  # comment\ntextures_0.rpf.x5  \n"),
+	         strings({ "levels_1.rpf", "textures_0.rpf.x5" }));
+	CHECK(fg::parse_member_list("  \r\n# only comments\n").empty());
 }
 
 void test_placeholders() {
@@ -197,6 +211,7 @@ int main() {
 	test_natural_sort_and_selection();
 	test_glob();
 	test_md5_list();
+	test_member_list();
 	test_placeholders();
 	test_cls_namespace();
 	test_large_address_aware();
