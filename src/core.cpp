@@ -25,6 +25,9 @@ const char usage_text[] =
 	"      --list          only list archive contents\n"
 	"      --only GLOB     unpack only matching .bin files (repeatable)\n"
 	"      --exclude GLOB  skip matching .bin files (repeatable), e.g. 'fg-selective-*'\n"
+	"      --member GLOB   extract matching archive member(s), repeatable\n"
+	"      --members-from FILE  read member patterns from a UTF-8 text file\n"
+	"      --cache-dir DIR cache extracted installer tools and keep codec scratch here\n"
 	"      --skip-bin-check  don't check the .bin files against MD5\\*.md5 first\n"
 	"      --skip-verify   don't verify unpacked files against _Redist\\*.md5\n"
 	"      --timeout HOURS per-archive timeout (default 6)\n"
@@ -84,6 +87,16 @@ options parse_args(const std::vector<std::string> & args) {
 			o.only.push_back(value);
 		} else if(take_value(args, i, "--exclude", value)) {
 			o.exclude.push_back(value);
+		} else if(take_value(args, i, "--member", value)) {
+			if(value.empty()) throw usage_error("--member needs a non-empty filename or pattern");
+			o.members.push_back(value);
+		} else if(take_value(args, i, "--members-from", value)) {
+			if(value.empty()) throw usage_error("--members-from needs a file path");
+			if(!o.members_from.empty()) throw usage_error("--members-from may only be specified once");
+			o.members_from = value;
+		} else if(take_value(args, i, "--cache-dir", value)) {
+			if(value.empty()) throw usage_error("--cache-dir needs a directory path");
+			o.cache_dir = value;
 		} else if(take_value(args, i, "--timeout", value)) {
 			char * end = nullptr;
 			o.timeout_hours = std::strtod(value.c_str(), &end);
@@ -266,6 +279,24 @@ std::vector<md5_entry> parse_md5_list(const std::string & contents) {
 		entries.push_back(md5_entry{ to_lower(line.substr(0, 32)), path });
 	}
 	return entries;
+}
+
+std::vector<std::string> parse_member_list(const std::string & contents) {
+	std::vector<std::string> members;
+	std::size_t pos = 0;
+	while(pos < contents.size()) {
+		std::size_t end = contents.find('\n', pos);
+		if(end == std::string::npos) end = contents.size();
+		std::string line = contents.substr(pos, end - pos);
+		pos = end + 1;
+		std::size_t first = line.find_first_not_of(" \t\r");
+		if(first == std::string::npos) continue;
+		std::size_t last = line.find_last_not_of(" \t\r");
+		line = line.substr(first, last - first + 1);
+		if(line.empty() || line[0] == '#') continue;
+		members.push_back(line);
+	}
+	return members;
 }
 
 std::string replace_all(std::string data, const std::vector<std::pair<std::string, std::string>> & replacements) {
