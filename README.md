@@ -47,28 +47,68 @@ Set `WINEDEBUG=-all` to silence Wine's diagnostics. On Windows, run the exe dire
 |---|---|
 | `-d, --dest DIR` | where to unpack the game (required unless `--list`) |
 | `--list` | only list archive contents |
-| `--only GLOB` / `--exclude GLOB` | choose `.bin` files, e.g. `--exclude 'fg-selective-*'` (repeatable; `*`, `?` and `[...]`, case-insensitive) |
-| `--skip-bin-check` | don't check the `.bin` files against `MD5\*.md5` first |
-| `--skip-verify` | don't verify unpacked files against `_Redist\*.md5` |
+| `--only GLOB` / `--exclude GLOB` | choose `.bin` archives, e.g. `--exclude 'fg-selective-*'` (repeatable) |
+| `--member GLOB` | extract matching files inside each selected archive (repeatable) |
+| `--members-from FILE` | read member names/patterns from a UTF-8 text file (one per line; blank lines and `#` comments ignored) |
+| `--cache-dir DIR` | reuse extracted installer tools and put per-run codec scratch files under this directory; per-run scratch is removed afterward |
+| `--skip-bin-check`, `--skip-verify` | accepted for compatibility; MD5 verification is disabled unconditionally |
 | `--timeout HOURS` | per-archive timeout (default 6) |
 | `-v, --verbose` | print every file and the worker's raw output |
 | `--version` | show the version |
 
-Exit code: 0 if everything unpacked and matched FitGirl's MD5 list, 1 if an archive failed or verification
-found problems, 2 on other errors.
+Exit code: 0 if extraction completed, 1 if an archive failed, 2 on other errors. MD5 verification is disabled.
 
 ## What it does
 
-1. Checks the `.bin` files against `MD5\fitgirl-bins.md5`.
-2. Unpacks the installer's files from `setup.exe` (embedded innoextract) into `<dest>\.fgtmp`.
+1. Unpacks the installer's files from `setup.exe` (embedded innoextract) into a per-run workspace.
    Its `tmp\` folder contains `unarc.dll`, `arc.ini`, the CLS plugins and the external tools.
 3. Fills in Inno Setup placeholders in their `.ini` files (`{src}`, `{tmp}`, and `{app}`, which `CLS.ini` only uses
    for temp paths, so it's mapped to `<dest>\.fgtmp\tmp` to keep helper temp files out of the game folder)
    and applies the CLS namespace fix (see below).
 4. Unpacks each archive in a worker process (the same exe, started with `--worker`), which loads `unarc.dll` and calls
-   `FreeArcExtract(callback, "x", "-o+", "-dp<dest>", "-w<dest>\.fgtmp\tmp", "-cfg<tmp>\arc.ini", "--", <archive>, NULL)`.
-5. Copies the installer's regular files (e.g. `_Redist\`) into the destination, removes `.fgtmp` and verifies
-   everything against `_Redist\fitgirl.md5`.
+   `FreeArcExtract` with the selected archive, extraction options, and any requested member names/`@listfile`.
+5. Copies the installer's regular files (e.g. `_Redist\`) into the destination for a full extraction. In member mode,
+   only the requested archive members are written and installer extras are skipped.
+
+## Member-level extraction and cache
+
+Use `--member` to select a filename or FreeArc wildcard within each selected `.bin`. Repeat it to select multiple
+members, or use `--members-from` to load patterns from a text file (one per line). Matching is delegated to
+FitGirl's original `unarc.dll`; the extractor does not reimplement or replace any codecs.
+
+Examples:
+
+```sh
+# One exact member, extracted into /zram/rar
+wine fitgirl-extractor.exe \
+  --member 'levels_1.rpf' \
+  --cache-dir /zram/fitgirl-cache \
+  -d /zram/rar \
+  /path/to/RDR2-repack
+
+# Several members/patterns from a list
+wine fitgirl-extractor.exe \
+  --members-from /path/to/rdr2-members.txt \
+  --cache-dir /zram/fitgirl-cache \
+  -d /zram/rar \
+  /path/to/RDR2-repack
+```
+
+The member list is passed to Unarc after the archive name using FreeArc's `@listfile` syntax. Member patterns
+are interpreted by Unarc, not by the host shell. When member selection is active, the extractor skips installer
+extras and whole-install verification because the destination is intentionally incomplete.
+
+`--cache-dir` stores a reusable copy of the files extracted from `setup.exe`, keyed by the setup path, size,
+and modification time. It also holds a unique per-run workspace containing the copied tool directory and
+temporary codec files. The per-run workspace is removed on exit; the cached installer tools remain until you
+remove the cache directory. Without `--cache-dir`, the original per-destination `.fgtmp` workspace is used.
+
+## Verification policy
+
+MD5 verification is disabled unconditionally: the extractor does not read/check `MD5\*.md5` before unpacking
+and does not hash extracted files against `_Redist\*.md5` afterward. This avoids extra full-file I/O passes and
+allows partial member extraction without treating intentionally missing files as failures. Unarc's own archive
+CRC checks during decompression remain enabled.
 
 ## Incompatibilities this works around
 
@@ -102,7 +142,7 @@ found problems, 2 on other errors.
   Install the redistributables in your game's prefix if the game needs them.
 - Only packs whose `setup.exe` ships `unarc.dll` (FreeArc-based) are supported, and only Inno Setup versions
   innoextract supports (up to 6.4).
-- `unarc.dll` takes ANSI paths, so the pack and destination paths must be representable in the Windows ANSI
+- `unarc.dll` takes ANSI paths, so the pack, destination, member names and cache paths must be representable in the Windows ANSI
   code page (under Wine usually Windows-1252); otherwise the tool stops with an error.
 - Each CLS method needs its 64-bit helper to work under Wine. Only the ones used by the tested pack were exercised.
 
