@@ -10,9 +10,11 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <iostream>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -236,11 +238,16 @@ struct archive_result {
 };
 
 archive_result run_archive(const prepared_tools & tools, const std::string & command, const fs::path & archive,
-                           const std::vector<std::string> & options, double timeout_hours, bool verbose) {
+                           const std::vector<std::string> & options, const fs::path & member_list,
+                           double timeout_hours, bool verbose) {
 	std::vector<std::string> args = { "--worker", win(tools.dir), command, win(archive) };
 	args.insert(args.end(), options.begin(), options.end());
 	if(!tools.arc_ini.empty()) {
 		args.push_back("-cfg" + win(tools.arc_ini));
+	}
+	if(!member_list.empty()) {
+		args.push_back("--members");
+		args.push_back("@" + win(member_list));
 	}
 
 	archive_result r;
@@ -375,7 +382,7 @@ int verify_dest(const fs::path & dest) {
 	return good ? 1 : 0;
 }
 
-// Removes the work directory however run() ends.
+// Removes only this invocation's work directory however run() ends.
 struct scoped_remove {
 	fs::path path;
 	~scoped_remove() {
@@ -383,6 +390,55 @@ struct scoped_remove {
 		fs::remove_all(path, ec);
 	}
 };
+
+std::string cache_identity(const fs::path & pack, const fs::path & setup) {
+	return win(pack) + "\n" + win(setup) + "\n" + std::to_string(fs::file_size(setup)) + "\n" +
+	       std::to_string(fs::last_write_time(setup));
+}
+
+std::string cache_key(const std::string & identity) {
+	std::uint64_t hash = 14695981039346656037ull;
+	for(unsigned char c : identity) {
+		hash ^= c;
+		hash *= 1099511628211ull;
+	}
+	char result[32];
+	std::snprintf(result, sizeof(result), "%016llx", static_cast<unsigned long long>(hash));
+	return result;
+}
+
+fs::path ensure_cached_installer(const fs::path & pack, const fs::path & setup, const fs::path & cache_root) {
+	const std::string identity = cache_identity(pack, setup);
+	const fs::path entry = cache_root / "fitgirl-extractor" / cache_key(identity);
+	const fs::path installer = entry / "installer";
+	const fs::path ready = entry / "READY";
+	bool valid = fs::is_regular_file(ready) && fs::is_directory(installer / "tmp") &&
+	             !find_file(installer / "tmp", "unarc.dll").empty();
+	if(valid) {
+		try {
+			valid = read_file(ready) == identity;
+		} catch(...) {
+			valid = false;
+		}
+	}
+	if(valid) {
+		log("Reusing cached installer tools from " + entry.string());
+		return installer;
+	}
+
+	boost::system::error_code ec;
+	fs::remove_all(entry, ec);
+	fs::create_directories(entry);
+	const fs::path staging = entry / "installer.staging";
+	extract_setup(setup, staging);
+	if(!fs::is_directory(staging / "tmp") || find_file(staging / "tmp", "unarc.dll").empty()) {
+		throw fatal_error("setup.exe did not yield a usable FreeArc tool directory; cache was not saved");
+	}
+	fs::rename(staging, installer);
+	write_file(ready, identity);
+	log("Cached extracted installer tools in " + entry.string());
+	return installer;
+}
 
 int run(const options & o) {
 	fs::path pack = full_path(host_path(o.pack));
@@ -417,23 +473,50 @@ int run(const options & o) {
 		check_bins(pack, archives);
 	}
 
+	std::vector<std::string> members = o.members;
+	if(!o.members_from.empty()) {
+		const fs::path list_path = full_path(host_path(o.members_from));
+		std::vector<std::string> from_file = parse_member_list(read_file(list_path));
+		members.insert(members.end(), from_file.begin(), from_file.end());
+		if(from_file.empty()) {
+			throw fatal_error("--members-from did not contain any filenames or patterns: " + list_path.string());
+		}
+	}
+
 	fs::path dest;
-	fs::path work;
-	if(o.list) {
-		work = fs::temp_directory_path() / ("fitgirl-extractor-" + std::to_string(GetCurrentProcessId()));
-	} else {
+	if(!o.list) {
 		dest = full_path(host_path(o.dest));
 		fs::create_directories(dest);
-		// Installer files and the temp files of unarc.dll and the CLS/external tools, on the destination disk.
+	}
+
+	fs::path work;
+	fs::path cached_installer;
+	if(!o.cache_dir.empty()) {
+		const fs::path cache_root = full_path(host_path(o.cache_dir));
+		fs::create_directories(cache_root);
+		cached_installer = ensure_cached_installer(pack, setup, cache_root);
+		fs::path runs = cache_root / "fitgirl-extractor" / "runs";
+		fs::create_directories(runs);
+		work = runs / ("run-" + std::to_string(GetCurrentProcessId()) + "-" + std::to_string(GetTickCount()));
+	} else if(o.list) {
+		work = fs::temp_directory_path() / ("fitgirl-extractor-" + std::to_string(GetCurrentProcessId()));
+	} else {
+		// Without --cache-dir, preserve the original per-destination temporary workspace.
 		work = dest / work_dir_name;
 	}
 	scoped_remove cleanup{ work };
-	fs::remove_all(work);
-	fs::path temp = work / "tmp";
-	fs::create_directories(temp);
+	boost::system::error_code work_ec;
+	fs::remove_all(work, work_ec);
+	fs::create_directories(work);
 
 	fs::path installer = work / "setup";
-	extract_setup(setup, installer);
+	if(!cached_installer.empty()) {
+		copy_tree(cached_installer, installer);
+	} else {
+		extract_setup(setup, installer);
+	}
+	fs::path temp = work / "tmp";
+	fs::create_directories(temp);
 	// CLS.ini uses {app} only for temp paths (TempPath, ldmfTempPath); pointing it at the game folder
 	// itself breaks magic2l's temp handling, so it gets the temp folder.
 	std::vector<std::pair<std::string, std::string>> replacements = {
@@ -441,18 +524,37 @@ int run(const options & o) {
 	};
 	prepared_tools tools = prepare_tools(installer / "tmp", replacements);
 
+	fs::path member_list;
+	if(!members.empty()) {
+		std::string list_data;
+		for(const std::string & member : members) {
+			if(member.empty() || member.find_first_of("\r\n") != std::string::npos) {
+				throw fatal_error("member filters must be non-empty and cannot contain line breaks");
+			}
+			list_data += utf8_to_ansi(member) + "\r\n";
+		}
+		member_list = temp / "members.lst";
+		write_file(member_list, list_data);
+		log("Selecting " + std::to_string(members.size()) + " archive member pattern(s)");
+	}
+
 	std::vector<std::string> failed;
 	for(const std::string & name : archives) {
 		fs::path archive = pack / name;
 		archive_result r;
 		if(o.list) {
 			log("Listing " + name);
-			r = run_archive(tools, "l", archive, {}, o.timeout_hours, o.verbose);
+			r = run_archive(tools, "l", archive, {}, member_list, o.timeout_hours, o.verbose);
 		} else {
 			log("Unpacking " + name);
 			fs::create_directories(temp);
 			DWORD started = GetTickCount();
-			r = run_archive(tools, "x", archive, { "-o+", "-dp" + win(dest), "-w" + win(temp) }, o.timeout_hours, o.verbose);
+			r = run_archive(tools, "x", archive, { "-o+", "-dp" + win(dest), "-w" + win(temp) }, member_list,
+			                o.timeout_hours, o.verbose);
+			if(!members.empty() && r.has_result && r.code == 0 && r.files == 0) {
+				r.has_result = false;
+				r.errors.push_back("no archive members matched the requested filters");
+			}
 			if(r.has_result && r.code == 0) {
 				log(name + ": " + std::to_string(r.files) + " files in " + std::to_string((GetTickCount() - started) / 1000) + " s");
 			}
@@ -471,11 +573,16 @@ int run(const options & o) {
 		return failed.empty() ? 0 : 1;
 	}
 
-	std::size_t copied = copy_tree(installer / "app", dest);
-	if(copied) {
-		log("Copied " + std::to_string(copied) + " installer files (e.g. _Redist) to " + dest.string());
+	std::size_t copied = 0;
+	if(members.empty()) {
+		copied = copy_tree(installer / "app", dest);
+		if(copied) {
+			log("Copied " + std::to_string(copied) + " installer files (e.g. _Redist) to " + dest.string());
+		}
+	} else {
+		log("Partial member extraction: skipped installer extras and whole-game MD5 verification.");
 	}
-	int verified = o.skip_verify ? -1 : verify_dest(dest);
+	int verified = (o.skip_verify || !members.empty()) ? -1 : verify_dest(dest);
 
 	if(!failed.empty()) {
 		std::string list;
