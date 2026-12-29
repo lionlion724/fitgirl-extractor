@@ -1,12 +1,10 @@
 // fitgirl-extractor: unpacks FitGirl repack .bin archives without running the Inno Setup installer.
 //
-//   1. checks the .bin files against MD5\*.md5 (if present),
-//   2. unpacks the installer's files from setup.exe (embedded innoextract),
-//   3. prepares FitGirl's tools (unarc.dll, CLS plugins, external compressors) and fixes known
+//   1. optionally reuses installer files extracted from setup.exe via --cache-dir,
+//   2. prepares FitGirl's tools (unarc.dll, CLS plugins, external compressors) and fixes known
 //      incompatibilities,
-//   4. unpacks each archive with unarc.dll in a worker process (worker.cpp),
-//   5. copies the installer's regular files (e.g. _Redist) and verifies the result against
-//      _Redist\*.md5 (if present).
+//   3. unpacks selected archive members with unarc.dll in a worker process (worker.cpp),
+//   4. copies installer extras only for full extraction. MD5 verification is disabled.
 #include <windows.h>
 
 #include <algorithm>
