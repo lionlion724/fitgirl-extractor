@@ -464,6 +464,7 @@ int run(const options & o) {
 	}
 
 	std::vector<std::string> failed;
+	long long extracted_member_files = 0;
 	for(const std::string & name : archives) {
 		fs::path archive = pack / name;
 		archive_result r;
@@ -477,10 +478,11 @@ int run(const options & o) {
 			r = run_archive(tools, "x", archive, { "-o+", "-dp" + win(dest), "-w" + win(temp) }, member_list,
 			                o.timeout_hours, o.verbose);
 			if(!members.empty() && r.has_result && r.code == 0 && r.files == 0) {
-				r.has_result = false;
-				r.errors.push_back("no archive members matched the requested filters");
+				log(name + ": no requested members found; skipping this archive.");
+				continue;
 			}
 			if(r.has_result && r.code == 0) {
+				extracted_member_files += r.files;
 				log(name + ": " + std::to_string(r.files) + " files in " + std::to_string((GetTickCount() - started) / 1000) + " s");
 			}
 		}
@@ -496,6 +498,9 @@ int run(const options & o) {
 
 	if(o.list) {
 		return failed.empty() ? 0 : 1;
+	}
+	if(!members.empty() && extracted_member_files == 0 && failed.empty()) {
+		throw fatal_error("none of the requested members matched the selected archive files");
 	}
 
 	std::size_t copied = 0;
