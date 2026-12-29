@@ -63,12 +63,11 @@ Exit code: 0 if extraction completed, 1 if an archive failed, 2 on other errors.
 1. Unpacks the installer's files from `setup.exe` (embedded innoextract), or reuses the cached copy when `--cache-dir` is set.
    Its `tmp\` folder contains `unarc.dll`, `arc.ini`, the CLS plugins and the external tools.
 2. Fills in Inno Setup placeholders in their `.ini` files (`{src}`, `{tmp}`, and `{app}`) and applies the CLS namespace fix.
-   Helper temporary files are directed into the per-run workspace, not the destination game folder.
-3. Unpacks each archive in a worker process, which loads `unarc.dll` and calls `FreeArcExtract` with the selected archive,
-   extraction options, and any requested member names/`@listfile`.
+   Helper temporary files are directed into a per-run workspace, not the destination game folder.
+3. Unpacks each selected archive in a worker process, which loads `unarc.dll` and calls `FreeArcExtract` with the
+   archive, extraction options, and any requested member names/`@listfile`.
 4. Copies the installer's regular files (e.g. `_Redist\`) into the destination for a full extraction. In member mode,
    only the requested archive members are written and installer extras are skipped.
-
 ## Member-level extraction and cache
 
 Use `--member` to select a filename or FreeArc wildcard within each selected `.bin`. Repeat it to select multiple
