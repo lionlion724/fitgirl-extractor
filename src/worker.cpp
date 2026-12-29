@@ -11,6 +11,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -90,7 +91,7 @@ bool self_is_large_address_aware() {
 } // namespace
 
 int worker_main(int argc, char * argv[]) {
-	// argv: <exe> --worker <tooldir> <x|e|t|l> <archive> [options...]
+	// argv: <exe> --worker <tooldir> <x|e|t|l> <archive> [options...] [--members @listfile]
 	if(!DuplicateHandle(GetCurrentProcess(), GetStdHandle(STD_OUTPUT_HANDLE), GetCurrentProcess(), &out, 0, FALSE,
 	                    DUPLICATE_SAME_ACCESS)) {
 		return 2;
@@ -100,8 +101,8 @@ int worker_main(int argc, char * argv[]) {
 	SetHandleInformation(GetStdHandle(STD_ERROR_HANDLE), HANDLE_FLAG_INHERIT, 0);
 
 	const int fixed = 5;
-	if(argc < fixed || argc - fixed > max_unarc_args - 3) {
-		emit("ERROR usage: --worker <tooldir> <x|e|t|l> <archive> [options...]");
+	if(argc < fixed) {
+		emit("ERROR usage: --worker <tooldir> <x|e|t|l> <archive> [options...] [--members @listfile]");
 		finish(2);
 	}
 	if(self_is_large_address_aware()) {
@@ -137,16 +138,39 @@ int worker_main(int argc, char * argv[]) {
 		finish(2);
 	}
 
-	// command, options..., "--", archive, then NULL padding (FreeArcExtract stops at the first NULL)
+	// Split our private worker protocol from FreeArc's public arguments. Member filters belong
+	// after the archive name (unarc x archive filename...), not among the extraction switches.
+	auto members_marker = std::find(ansi.begin() + 3, ansi.end(), "--members");
+	std::size_t options_end = members_marker == ansi.end()
+	                              ? ansi.size()
+	                              : static_cast<std::size_t>(members_marker - ansi.begin());
+	if(members_marker != ansi.end() && members_marker + 1 == ansi.end()) {
+		emit("ERROR --members requires an @listfile argument");
+		finish(2);
+	}
+
 	char * a[max_unarc_args] = { nullptr };
 	int n = 0;
 	a[n++] = &ansi[1][0];
-	for(std::size_t i = 3; i < ansi.size(); i++) {
+	for(std::size_t i = 3; i < options_end; i++) {
+		if(n >= max_unarc_args - 3) {
+			emit("ERROR too many FreeArc extraction options");
+			finish(2);
+		}
 		a[n++] = &ansi[i][0];
 	}
 	char dashdash[] = "--";
 	a[n++] = dashdash;
 	a[n++] = &ansi[2][0];
+	if(members_marker != ansi.end()) {
+		for(auto it = members_marker + 1; it != ansi.end(); ++it) {
+			if(n >= max_unarc_args - 1) {
+				emit("ERROR too many member-list arguments");
+				finish(2);
+			}
+			a[n++] = &(*it)[0];
+		}
+	}
 
 	int result = extract(callback, a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11],
 	                     static_cast<char *>(nullptr));
