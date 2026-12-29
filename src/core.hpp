@@ -22,6 +22,9 @@ struct options {
 	bool list = false;
 	std::vector<std::string> only;
 	std::vector<std::string> exclude;
+	std::vector<std::string> members;
+	std::string members_from;
+	std::string cache_dir;
 	bool skip_bin_check = false;
 	bool skip_verify = false;
 	double timeout_hours = 6;
@@ -54,6 +57,9 @@ struct md5_entry {
 	std::string path;
 };
 std::vector<md5_entry> parse_md5_list(const std::string & contents);
+
+// Parses a UTF-8 member list: one filename or wildcard per line; blank lines and # comments are ignored.
+std::vector<std::string> parse_member_list(const std::string & contents);
 
 // Replaces every occurrence of each key by its value.
 std::string replace_all(std::string data, const std::vector<std::pair<std::string, std::string>> & replacements);
