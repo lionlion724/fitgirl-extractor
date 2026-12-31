@@ -48,8 +48,8 @@ Set `WINEDEBUG=-all` to silence Wine's diagnostics. On Windows, run the exe dire
 | `-d, --dest DIR` | where to unpack the game (required unless `--list`) |
 | `--list` | only list archive contents |
 | `--only GLOB` / `--exclude GLOB` | choose `.bin` archives, e.g. `--exclude 'fg-selective-*'` (repeatable) |
-| `--member GLOB` | extract matching files inside each selected archive (repeatable) |
-| `--members-from FILE` | read member names/patterns from a UTF-8 text file (one per line; blank lines and `#` comments ignored) |
+| `--member NAME` | extract the named file inside each selected archive (repeatable) |
+| `--members-from FILE` | read member names from a UTF-8 text file (one per line; blank lines and `#` comments ignored) |
 | `--cache-dir DIR` | reuse extracted installer tools and put per-run codec scratch files under this directory; per-run scratch is removed afterward |
 | `--skip-bin-check`, `--skip-verify` | accepted for compatibility; MD5 verification is disabled unconditionally |
 | `--timeout HOURS` | per-archive timeout (default 6) |
@@ -65,14 +65,15 @@ Exit code: 0 if extraction completed, 1 if an archive failed, 2 on other errors.
 2. Fills in Inno Setup placeholders in their `.ini` files (`{src}`, `{tmp}`, and `{app}`) and applies the CLS namespace fix.
    Helper temporary files are directed into a per-run workspace, not the destination game folder.
 3. Unpacks each selected archive in a worker process, which loads `unarc.dll` and calls `FreeArcExtract` with the
-   archive, extraction options, and any requested member names/`@listfile`.
+   archive, extraction options, and any requested member names as positional arguments.
 4. Copies the installer's regular files (e.g. `_Redist\`) into the destination for a full extraction. In member mode,
    only the requested archive members are written and installer extras are skipped.
 ## Member-level extraction and cache
 
-Use `--member` to select a filename or FreeArc wildcard within each selected `.bin`. Repeat it to select multiple
-members, or use `--members-from` to load patterns from a text file (one per line). Matching is delegated to
-FitGirl's original `unarc.dll`; the extractor does not reimplement or replace any codecs.
+Use `--member` to select a filename within each selected `.bin`. Repeat it to select multiple members, or use
+`--members-from` to load names from a text file (one per line). Matching is delegated to FitGirl's original
+`unarc.dll`; the extractor does not reimplement or replace any codecs. `unarc.dll` matches exact stored basenames
+and does not expand `@listfile` or wildcard patterns, so the extractor passes each member directly on the command line.
 
 Examples:
 
@@ -92,9 +93,9 @@ wine fitgirl-extractor.exe \
   /path/to/RDR2-repack
 ```
 
-The member list is passed to Unarc after the archive name using FreeArc's `@listfile` syntax. Member patterns
-are interpreted by Unarc, not by the host shell. When member selection is active, the extractor skips installer
-extras and whole-install verification because the destination is intentionally incomplete.
+Member names are passed to Unarc as positional arguments after the archive name. They are interpreted by Unarc,
+not by the host shell. When member selection is active, the extractor skips installer extras and whole-install
+verification because the destination is intentionally incomplete.
 
 `--cache-dir` stores a reusable copy of the files extracted from `setup.exe`, keyed by the setup path, size,
 and modification time. It also holds a unique per-run workspace containing the copied tool directory and

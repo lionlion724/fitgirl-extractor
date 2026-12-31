@@ -91,7 +91,7 @@ bool self_is_large_address_aware() {
 } // namespace
 
 int worker_main(int argc, char * argv[]) {
-	// argv: <exe> --worker <tooldir> <x|e|t|l> <archive> [options...] [--members @listfile]
+	// argv: <exe> --worker <tooldir> <x|e|t|l> <archive> [options...] [--members member...]
 	if(!DuplicateHandle(GetCurrentProcess(), GetStdHandle(STD_OUTPUT_HANDLE), GetCurrentProcess(), &out, 0, FALSE,
 	                    DUPLICATE_SAME_ACCESS)) {
 		return 2;
@@ -102,7 +102,7 @@ int worker_main(int argc, char * argv[]) {
 
 	const int fixed = 5;
 	if(argc < fixed) {
-		emit("ERROR usage: --worker <tooldir> <x|e|t|l> <archive> [options...] [--members @listfile]");
+		emit("ERROR usage: --worker <tooldir> <x|e|t|l> <archive> [options...] [--members member...]");
 		finish(2);
 	}
 	if(self_is_large_address_aware()) {
@@ -145,7 +145,7 @@ int worker_main(int argc, char * argv[]) {
 	                              ? ansi.size()
 	                              : static_cast<std::size_t>(members_marker - ansi.begin());
 	if(members_marker != ansi.end() && members_marker + 1 == ansi.end()) {
-		emit("ERROR --members requires an @listfile argument");
+		emit("ERROR --members requires at least one member filename");
 		finish(2);
 	}
 

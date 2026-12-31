@@ -201,16 +201,18 @@ struct archive_result {
 };
 
 archive_result run_archive(const prepared_tools & tools, const std::string & command, const fs::path & archive,
-                           const std::vector<std::string> & options, const fs::path & member_list,
+                           const std::vector<std::string> & options, const std::vector<std::string> & members,
                            double timeout_hours, bool verbose) {
 	std::vector<std::string> args = { "--worker", win(tools.dir), command, win(archive) };
 	args.insert(args.end(), options.begin(), options.end());
 	if(!tools.arc_ini.empty()) {
 		args.push_back("-cfg" + win(tools.arc_ini));
 	}
-	if(!member_list.empty()) {
+	if(!members.empty()) {
+		// unarc.dll accepts filenames as positional arguments after the archive name. It does
+		// not expand @listfile syntax, so pass each selected member directly.
 		args.push_back("--members");
-		args.push_back("@" + win(member_list));
+		args.insert(args.end(), members.begin(), members.end());
 	}
 
 	archive_result r;
@@ -447,18 +449,13 @@ int run(const options & o) {
 	};
 	prepared_tools tools = prepare_tools(installer / "tmp", replacements);
 
-	fs::path member_list;
 	if(!members.empty()) {
-		std::string list_data;
 		for(const std::string & member : members) {
 			if(member.empty() || member.find_first_of("\r\n") != std::string::npos) {
 				throw fatal_error("member filters must be non-empty and cannot contain line breaks");
 			}
-			list_data += utf8_to_ansi(member) + "\r\n";
 		}
-		member_list = temp / "members.lst";
-		write_file(member_list, list_data);
-		log("Selecting " + std::to_string(members.size()) + " archive member pattern(s)");
+		log("Selecting " + std::to_string(members.size()) + " archive member(s)");
 	}
 
 	std::vector<std::string> failed;
@@ -468,12 +465,12 @@ int run(const options & o) {
 		archive_result r;
 		if(o.list) {
 			log("Listing " + name);
-			r = run_archive(tools, "l", archive, {}, member_list, o.timeout_hours, o.verbose);
+			r = run_archive(tools, "l", archive, {}, members, o.timeout_hours, o.verbose);
 		} else {
 			log("Unpacking " + name);
 			fs::create_directories(temp);
 			DWORD started = GetTickCount();
-			r = run_archive(tools, "x", archive, { "-o+", "-dp" + win(dest), "-w" + win(temp) }, member_list,
+			r = run_archive(tools, "x", archive, { "-o+", "-dp" + win(dest), "-w" + win(temp) }, members,
 			                o.timeout_hours, o.verbose);
 			if(!members.empty() && r.has_result && r.code == 0 && r.files == 0) {
 				log(name + ": no requested members found; skipping this archive.");
