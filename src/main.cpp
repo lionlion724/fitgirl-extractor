@@ -706,7 +706,6 @@ int run(const options & o) {
 	std::cout << "\nDone: " << dest.string() << " (MD5 checks disabled)" << std::endl;
 	return 0;
 }
-}
 
 } // namespace
 
