@@ -52,6 +52,8 @@ Set `WINEDEBUG=-all` to silence Wine's diagnostics. On Windows, run the exe dire
 | `--members-from FILE` | read member names from a UTF-8 text file (one per line; blank lines and `#` comments ignored) |
 | `--cache-dir DIR` | reuse extracted installer tools and put per-run codec scratch files under this directory; per-run scratch is removed afterward |
 | `--skip-bin-check`, `--skip-verify` | accepted for compatibility; MD5 verification is disabled unconditionally |
+| `--skip-existing` | extract only files that are missing or have the wrong size in `--dest` (default) |
+| `--overwrite` | extract all selected files even when they already exist |
 | `--timeout HOURS` | per-archive timeout (default 6) |
 | `-v, --verbose` | print every file and the worker's raw output |
 | `--version` | show the version |
@@ -64,9 +66,15 @@ Exit code: 0 if extraction completed, 1 if an archive failed, 2 on other errors.
    Its `tmp\` folder contains `unarc.dll`, `arc.ini`, the CLS plugins and the external tools.
 2. Fills in Inno Setup placeholders in their `.ini` files (`{src}`, `{tmp}`, and `{app}`) and applies the CLS namespace fix.
    Helper temporary files are directed into a per-run workspace, not the destination game folder.
-3. Unpacks each selected archive in a worker process, which loads `unarc.dll` and calls `FreeArcExtract` with the
-   archive, extraction options, and any requested member names as positional arguments.
-4. Copies the installer's regular files (e.g. `_Redist\`) into the destination for a full extraction. In member mode,
+3. Indexes the destination folder in memory (relative file name and size) and reads each selected archive's small
+   FreeArc directory block. The directory block gives member names and uncompressed sizes without decoding game data.
+   By default, members that already exist with the exact size are skipped; missing or wrong-size members are
+   passed to `unarc.dll`. Use `--overwrite` to extract every selected member.
+4. Unpacks each selected archive in a worker process, which loads `unarc.dll` and calls `FreeArcExtract` with the
+   archive, extraction options, and the missing member names as positional arguments. Solid-block data before a
+   missing member is still decoded (FreeArc cannot seek inside a solid block), but complete existing files are not
+   written and are not CRC-checked. Extraction stops after the last missing member in each block.
+5. Copies the installer's regular files (e.g. `_Redist\`) into the destination for a full extraction. In member mode,
    only the requested archive members are written and installer extras are skipped.
 ## Member-level extraction and cache
 
@@ -96,6 +104,10 @@ wine fitgirl-extractor.exe \
 Member names are passed to Unarc as positional arguments after the archive name. They are interpreted by Unarc,
 not by the host shell. When member selection is active, the extractor skips installer extras and whole-install
 verification because the destination is intentionally incomplete.
+
+Solid blocks are decoded from their start to reach the last missing member. Earlier complete files are skipped
+without writing or CRC checking, and files after the last missing member are not decoded. If the archive directory
+uses an unsupported control-block compressor, the extractor warns and falls back to normal extraction without skip-existing.
 
 `--cache-dir` stores a reusable copy of the files extracted from `setup.exe`, keyed by the setup path, size,
 and modification time. It also holds a unique per-run workspace containing the copied tool directory and

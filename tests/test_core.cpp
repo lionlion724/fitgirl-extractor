@@ -59,6 +59,74 @@ std::string make_pe(unsigned characteristics) {
 	return data;
 }
 
+
+std::string put_varint(std::uint64_t v) {
+	if(v < (1ull << 7)) return std::string(1, char(v << 1));
+	if(v < (1ull << 14)) {
+		std::uint16_t w = std::uint16_t((v << 2) | 1);
+		return std::string(reinterpret_cast<const char *>(&w), 2);
+	}
+	std::uint32_t w = std::uint32_t((v << 3) | 3);
+	return std::string(reinterpret_cast<const char *>(&w), 3);
+}
+
+std::string cstr(const char * s) {
+	return std::string(s, std::strlen(s) + 1);
+}
+
+void test_free_arc_directory() {
+	std::string local = "ArC\1";
+	local += put_varint(4);
+	local += cstr("storing");
+	local += put_varint(8);
+	local += put_varint(8);
+	local.append(4, '\0');
+	fg::arc_block_descriptor desc;
+	std::string error;
+	CHECK(fg::parse_free_arc_local_descriptor(local, desc, error));
+	CHECK(desc.type == 4 && desc.compressor == "storing" && desc.origsize == 8 && desc.compsize == 8);
+
+	std::string footer = put_varint(1);
+	footer += put_varint(3);
+	footer += cstr("storing");
+	footer += put_varint(10);
+	footer += put_varint(20);
+	footer += put_varint(30);
+	footer.append(4, '\0');
+	std::vector<fg::arc_block_descriptor> blocks;
+	CHECK(fg::parse_free_arc_footer(footer, blocks, error));
+	CHECK_EQ(blocks.size(), std::size_t(1));
+	if(blocks.size() == 1) {
+		CHECK(blocks[0].type == 3 && blocks[0].compressor == "storing");
+		CHECK(blocks[0].pos == 10 && blocks[0].origsize == 20 && blocks[0].compsize == 30);
+	}
+
+	std::string dir;
+	dir += put_varint(1); // data blocks
+	dir += put_varint(1); // files in block
+	dir += cstr("storing"); // block method
+	dir += put_varint(0); // offset
+	dir += put_varint(0); // compressed size
+	dir += put_varint(1); // directories
+	dir += cstr("some\\dir");
+	dir += cstr("file.bin");
+	dir += put_varint(0); // directory number
+	dir += put_varint(12345); // file size
+	dir.append(4, '\0'); // time
+	dir.push_back('\0'); // is-directory
+	dir.append(4, '\0'); // CRC
+	std::vector<fg::archive_entry> entries;
+	CHECK(fg::parse_free_arc_directory(dir, entries, error));
+	CHECK_EQ(entries.size(), std::size_t(1));
+	if(entries.size() == 1) {
+		CHECK_EQ(entries[0].name, std::string("some/dir/file.bin"));
+		CHECK_EQ(entries[0].size, std::uint64_t(12345));
+		CHECK(!entries[0].is_dir);
+	}
+
+	CHECK(!fg::parse_free_arc_directory(std::string("bad"), entries, error));
+}
+
 void test_parse_args() {
 	fg::options o = fg::parse_args({ "C:\\Pack", "-d", "D:\\Game", "--only", "fg-0*.bin", "--exclude=*optional*",
 	                                 "--timeout", "0.5", "--member", "levels_1.rpf", "--member", "dlc_*.rpf",
@@ -72,7 +140,10 @@ void test_parse_args() {
 	CHECK_EQ(o.members_from, std::string("members.txt"));
 	CHECK_EQ(o.cache_dir, std::string("/zram/fg-cache"));
 	CHECK_EQ(o.timeout_hours, 0.5);
-	CHECK(o.verbose && o.skip_verify && !o.skip_bin_check && !o.list);
+	CHECK(o.verbose && o.skip_verify && !o.skip_bin_check && !o.list && !o.overwrite);
+	fg::options ow = fg::parse_args({ "Pack", "-d", "Game", "--overwrite" });
+	CHECK(ow.overwrite);
+	CHECK(!fg::parse_args({ "Pack", "-d", "Game", "--skip-existing" }).overwrite);
 
 	fg::options l = fg::parse_args({ "--list", "/Users/me/Pack" });
 	CHECK(l.list && l.dest.empty() && l.pack == "/Users/me/Pack");
@@ -207,6 +278,7 @@ void test_quote_arg() {
 } // namespace
 
 int main() {
+	test_free_arc_directory();
 	test_parse_args();
 	test_natural_sort_and_selection();
 	test_glob();

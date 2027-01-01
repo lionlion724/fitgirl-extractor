@@ -11,9 +11,12 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <iostream>
 #include <sstream>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include <boost/filesystem/directory.hpp>
@@ -27,6 +30,7 @@
 #include "util/log.hpp"
 #include "util/windows.hpp" // renames main() to utf8_main(), called with UTF-8 arguments
 
+#include "archive.hpp"
 #include "core.hpp"
 #include "winutil.hpp"
 #include "worker.hpp"
@@ -202,7 +206,8 @@ struct archive_result {
 
 archive_result run_archive(const prepared_tools & tools, const std::string & command, const fs::path & archive,
                            const std::vector<std::string> & options, const std::vector<std::string> & members,
-                           double timeout_hours, bool verbose) {
+                           double timeout_hours, bool verbose,
+                           const std::function<bool(const std::string &)> & wanted) {
 	std::vector<std::string> args = { "--worker", win(tools.dir), command, win(archive) };
 	args.insert(args.end(), options.begin(), options.end());
 	if(!tools.arc_ini.empty()) {
@@ -229,6 +234,9 @@ archive_result run_archive(const prepared_tools & tools, const std::string & com
 		worker_line line = parse_worker_line(raw);
 		switch(line.kind) {
 			case worker_line::file: {
+				if(!wanted(line.text)) {
+					break;
+				}
 				r.files++;
 				if(verbose || !tty) {
 					std::cout << "    " << line.text << std::endl;
@@ -317,6 +325,62 @@ struct scoped_remove {
 		fs::remove_all(path, ec);
 	}
 };
+
+
+std::string normalize_slash(std::string s) {
+	std::replace(s.begin(), s.end(), '\\', '/');
+	return s;
+}
+
+std::string base_name(const std::string & s) {
+	std::size_t pos = s.find_last_of('/');
+	return pos == std::string::npos ? s : s.substr(pos + 1);
+}
+
+bool member_selected(const std::string & full_name, const std::vector<std::string> & patterns) {
+	std::string base = base_name(full_name);
+	for(const std::string & raw : patterns) {
+		std::string pattern = normalize_slash(raw);
+		if(glob_match(pattern, full_name) || glob_match(pattern, base)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+// Indexes regular files under dest as lower-case relative paths -> size. The work directory is skipped.
+std::unordered_map<std::string, std::uint64_t> scan_destination(const fs::path & dest, const fs::path & work) {
+	std::unordered_map<std::string, std::uint64_t> files;
+	std::string work_key;
+	if(!work.empty()) {
+		std::string rel = normalize_slash(work.lexically_relative(dest).generic_string());
+		if(!rel.empty() && rel.compare(0, 2, "..") != 0 && rel != ".") {
+			work_key = to_lower(rel);
+		}
+	}
+	boost::system::error_code ec;
+	fs::recursive_directory_iterator it(dest, fs::directory_options::skip_permission_denied, ec), end;
+	while(!ec && it != end) {
+		const fs::directory_entry & entry = *it;
+		boost::system::error_code st_ec;
+		fs::file_status status = entry.symlink_status(st_ec);
+		if(!st_ec && fs::is_regular_file(status)) {
+			std::string key = to_lower(normalize_slash(entry.path().lexically_relative(dest).generic_string()));
+			bool skip = !work_key.empty() &&
+			            (key == work_key || (key.size() > work_key.size() && key.compare(0, work_key.size(), work_key) == 0 &&
+			                                 key[work_key.size()] == '/'));
+			if(!skip) {
+				boost::system::error_code size_ec;
+				std::uint64_t size = fs::file_size(entry.path(), size_ec);
+				if(!size_ec) {
+					files[key] = size;
+				}
+			}
+		}
+		it.increment(ec);
+	}
+	return files;
+}
 
 std::string cache_identity(const fs::path & pack, const fs::path & setup) {
 	return win(pack) + "\n" + win(setup) + "\n" + std::to_string(fs::file_size(setup)) + "\n" +
@@ -458,27 +522,150 @@ int run(const options & o) {
 		log("Selecting " + std::to_string(members.size()) + " archive member(s)");
 	}
 
+	const bool skip_existing = !o.overwrite;
+	std::unordered_map<std::string, std::uint64_t> existing;
+	if(!o.list) {
+		existing = scan_destination(dest, work);
+		if(skip_existing) {
+			log("Destination index: " + std::to_string(existing.size()) + " existing file(s) in memory");
+		}
+	}
+
 	std::vector<std::string> failed;
 	long long extracted_member_files = 0;
+	long long existing_member_files = 0;
+	const std::size_t max_member_args = 200;
 	for(const std::string & name : archives) {
 		fs::path archive = pack / name;
 		archive_result r;
 		if(o.list) {
 			log("Listing " + name);
-			r = run_archive(tools, "l", archive, {}, members, o.timeout_hours, o.verbose);
+			r = run_archive(tools, "l", archive, {}, members, o.timeout_hours, o.verbose,
+			                [](const std::string &) { return true; });
 		} else {
+			// Read the small FreeArc directory block without decoding game data.
+			std::vector<archive_entry> entries;
+			std::string list_error;
+			const bool need_listing = skip_existing || !members.empty();
+			const bool listed = need_listing && list_free_arc(archive, entries, list_error);
+			if(need_listing && !listed) {
+				warn(name + ": cannot read FreeArc directory (" + list_error + "); extracting without skip-existing");
+			}
+			const bool use_list = listed && !o.list;
+			std::vector<std::string> pass_members;
+			std::vector<archive_entry> missing_entries;
+			std::vector<std::string> selected_entries;
+			std::unordered_set<std::string> wanted_full, wanted_base;
+			long long skipped_existing = 0;
+			bool use_skip_option = false;
+
+			if(use_list) {
+				for(const archive_entry & entry : entries) {
+					if(entry.is_dir) {
+						continue;
+					}
+					std::string full = normalize_slash(entry.name);
+					std::string base = base_name(full);
+					if(!members.empty() && !member_selected(full, members)) {
+						continue;
+					}
+					selected_entries.push_back(full);
+					if(skip_existing) {
+						auto found = existing.find(to_lower(full));
+						if(found != existing.end() && found->second == entry.size) {
+							skipped_existing++;
+							continue;
+						}
+					}
+					missing_entries.push_back(entry);
+					wanted_full.insert(to_lower(full));
+					wanted_base.insert(to_lower(base));
+				}
+				if(skipped_existing > 0 && !selected_entries.empty()) {
+					log(name + ": " + std::to_string(skipped_existing) + " selected file(s) already exist with the correct size");
+				}
+				if(!members.empty() && selected_entries.empty()) {
+					log(name + ": no requested members found; skipping this archive.");
+					continue;
+				}
+				if(skip_existing && missing_entries.empty()) {
+					log(name + ": all selected files already exist; skipped (" + std::to_string(skipped_existing) + " files).");
+					if(!members.empty()) {
+						existing_member_files += skipped_existing;
+					}
+					continue;
+				}
+				if(missing_entries.size() <= max_member_args) {
+					std::unordered_set<std::string> seen_names;
+					for(const archive_entry & entry : missing_entries) {
+						std::string base = base_name(normalize_slash(entry.name));
+						if(seen_names.insert(to_lower(base)).second) {
+							pass_members.push_back(base);
+						}
+					}
+				} else {
+					// Too many names for one worker command: remove wrong-size files and let
+					// unarc.dll skip all remaining existing files with -o- in one pass.
+					for(const archive_entry & entry : missing_entries) {
+						std::string full = normalize_slash(entry.name);
+						auto found = existing.find(to_lower(full));
+						if(found != existing.end() && found->second != entry.size) {
+							fs::path path = dest / fs::path(full);
+							boost::system::error_code rm_ec;
+							fs::remove(path, rm_ec);
+							if(rm_ec) {
+								throw fatal_error("cannot remove incomplete file " + path.string() + ": " + rm_ec.message());
+							}
+							existing.erase(found);
+						}
+					}
+					use_skip_option = true;
+				}
+				log(name + ": extracting " + std::to_string(missing_entries.size()) + " missing/wrong-size file(s)");
+			} else if(!members.empty()) {
+				pass_members = members;
+			}
+			if(!use_list && members.empty() && skip_existing) {
+				log(name + ": extracting without directory filtering");
+			}
+
 			log("Unpacking " + name);
 			fs::create_directories(temp);
 			DWORD started = GetTickCount();
-			r = run_archive(tools, "x", archive, { "-o+", "-dp" + win(dest), "-w" + win(temp) }, members,
-			                o.timeout_hours, o.verbose);
+			std::vector<std::string> x_options = { use_skip_option ? "-o-" : "-o+", "-dp" + win(dest), "-w" + win(temp) };
+			auto wanted = [&](const std::string & callback_name) {
+				if(!use_list) {
+					if(members.empty()) {
+						return true;
+					}
+					return member_selected(normalize_slash(callback_name), members);
+				}
+				std::string normalized = normalize_slash(callback_name);
+				if(wanted_full.find(to_lower(normalized)) != wanted_full.end()) {
+					return true;
+				}
+				return wanted_base.find(to_lower(base_name(normalized))) != wanted_base.end();
+			};
+			r = run_archive(tools, "x", archive, x_options, pass_members, o.timeout_hours, o.verbose, wanted);
 			if(!members.empty() && r.has_result && r.code == 0 && r.files == 0) {
 				log(name + ": no requested members found; skipping this archive.");
 				continue;
 			}
 			if(r.has_result && r.code == 0) {
 				extracted_member_files += r.files;
-				log(name + ": " + std::to_string(r.files) + " files in " + std::to_string((GetTickCount() - started) / 1000) + " s");
+				if(use_list) {
+					for(const archive_entry & entry : missing_entries) {
+						existing[to_lower(normalize_slash(entry.name))] = entry.size;
+					}
+				} else {
+					existing = scan_destination(dest, work);
+				}
+				std::string message = name + ": " + std::to_string(r.files) + " files in " +
+				                      std::to_string((GetTickCount() - started) / 1000) + " s";
+				if(skipped_existing > 0) {
+					message += ", " + std::to_string(skipped_existing) + " existing skipped";
+				}
+				log(message);
 			}
 		}
 		if(!r.has_result || r.code != 0) {
@@ -494,7 +681,7 @@ int run(const options & o) {
 	if(o.list) {
 		return failed.empty() ? 0 : 1;
 	}
-	if(!members.empty() && extracted_member_files == 0 && failed.empty()) {
+	if(!members.empty() && extracted_member_files == 0 && existing_member_files == 0 && failed.empty()) {
 		throw fatal_error("none of the requested members matched the selected archive files");
 	}
 
@@ -518,6 +705,7 @@ int run(const options & o) {
 	}
 	std::cout << "\nDone: " << dest.string() << " (MD5 checks disabled)" << std::endl;
 	return 0;
+}
 }
 
 } // namespace

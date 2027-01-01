@@ -3,6 +3,7 @@
 #define FITGIRL_CORE_HPP
 
 #include <cstddef>
+#include <cstdint>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -27,6 +28,7 @@ struct options {
 	std::string cache_dir;
 	bool skip_bin_check = false;
 	bool skip_verify = false;
+	bool overwrite = false;
 	double timeout_hours = 6;
 	bool verbose = false;
 	bool help = false;
@@ -49,6 +51,31 @@ bool glob_match(const std::string & pattern, const std::string & name);
 // Keeps the names matching any `only` pattern (all if empty) and no `exclude` pattern, naturally sorted.
 std::vector<std::string> select_names(std::vector<std::string> names, const std::vector<std::string> & only,
                                       const std::vector<std::string> & exclude);
+
+// One file or directory from a FreeArc directory block.
+struct archive_entry {
+	std::string name; // relative path with '/' separators
+	std::uint64_t size = 0;
+	bool is_dir = false;
+};
+
+// One control block descriptor from a FreeArc archive footer.
+struct arc_block_descriptor {
+	int type = 0;
+	std::string compressor;
+	std::uint64_t pos = 0; // relative to the footer block or local descriptor
+	std::uint64_t origsize = 0;
+	std::uint64_t compsize = 0;
+};
+
+// Parses the bytes after the "ArC\1" magic, without the trailing CRC.
+bool parse_free_arc_local_descriptor(const std::string & data, arc_block_descriptor & block, std::string & error);
+
+// Parses a decompressed FreeArc FOOTER block.
+bool parse_free_arc_footer(const std::string & data, std::vector<arc_block_descriptor> & blocks, std::string & error);
+
+// Parses a decompressed FreeArc DIRECTORY block into relative file names and sizes.
+bool parse_free_arc_directory(const std::string & data, std::vector<archive_entry> & entries, std::string & error);
 
 // One line of a QuickSFV-style list: "<md5> *..\dir\file". `path` uses '/' separators and is
 // relative to the directory of the list file (it may start with "../").

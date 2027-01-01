@@ -11,16 +11,18 @@ pub fn build(b: *std.Build) void {
 
     const innoextract = b.dependency("innoextract", .{});
     const boost = b.dependency("boost", .{});
+    const xz = b.dependency("xz", .{});
 
     const zlib = buildZlib(b, target, optimize);
     const bzip2 = buildBzip2(b, target, optimize);
-    const lzma = buildLzma(b, target, optimize);
+    const lzma = buildLzma(b, target, optimize, xz);
     const boost_libs = buildBoost(b, target, optimize, boost, zlib, bzip2);
 
     const exe_mod = b.createModule(.{ .target = target, .optimize = optimize, .link_libcpp = true });
     exe_mod.addIncludePath(b.path("src"));
     exe_mod.addIncludePath(innoextract.path("src"));
     exe_mod.addSystemIncludePath(boost.path(""));
+    exe_mod.addIncludePath(xz.path("src/liblzma/api"));
     exe_mod.addConfigHeader(innoextractConfig(b, innoextract));
 
     const ie_flags: []const []const u8 = &.{ "-std=c++17", "-Wno-deprecated-declarations", "-Wno-deprecated-builtins" };
@@ -76,6 +78,7 @@ pub fn build(b: *std.Build) void {
 
 const app_sources = [_][]const u8{
     "main.cpp",
+    "archive.cpp",
     "core.cpp",
     "worker.cpp",
     "winutil.cpp",
@@ -199,8 +202,7 @@ fn buildBzip2(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bui
 }
 
 // Decoder-only liblzma with the raw LZMA1/LZMA2 filters innoextract needs; no threads.
-fn buildLzma(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Step.Compile {
-    const dep = b.dependency("xz", .{});
+fn buildLzma(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, dep: *std.Build.Dependency) *std.Build.Step.Compile {
     const lib = cLibrary(b, "lzma", target, optimize, false);
     const m = lib.root_module;
     for ([_][]const u8{
